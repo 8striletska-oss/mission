@@ -6,7 +6,9 @@
 
 const MapView = (() => {
   let map = null, ready = false, pending = null, gridOn = false;
-  let handlers = { onMapClick: null, onPointClick: null };
+  let handlers = { onMapClick: null, onPointClick: null, onVertex: null };
+  let vtx = [], drag = null;
+  const vtxFc = () => fc(vtx.map((v, i) => pf(v[0], v[1], { i })));
   const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
   const images = new Set();
 
@@ -94,9 +96,16 @@ const MapView = (() => {
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
     map.on('load', () => {
-      ['grid', 'arrows', 'heads', 'labels', 'pts', 'names', 'rings'].forEach(id => map.addSource(id, { type: 'geojson', data: empty() }));
+      ['grid', 'routes', 'arrows', 'heads', 'labels', 'pts', 'names', 'rings', 'vtx'].forEach(id => map.addSource(id, { type: 'geojson', data: empty() }));
       map.addImage('head', headImg(), { pixelRatio: dpr, sdf: true });
       map.addLayer({ id: 'grid', type: 'line', source: 'grid', paint: { 'line-color': 'rgba(70,110,200,0.75)', 'line-width': 1.2 } });
+      // Маршрути: темна підкладка + кольорова лінія, під стрілками.
+      map.addLayer({ id: 'routes-case', type: 'line', source: 'routes', layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#0d1117', 'line-opacity': ['*', 0.7, ['get', 'op']], 'line-width': 6 } });
+      map.addLayer({ id: 'routes', type: 'line', source: 'routes', filter: ['==', ['get', 'dash'], false], layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': ['get', 'color'], 'line-opacity': ['get', 'op'], 'line-width': 3 } });
+      map.addLayer({ id: 'routes-dash', type: 'line', source: 'routes', filter: ['==', ['get', 'dash'], true], layout: { 'line-join': 'round' },
+        paint: { 'line-color': ['get', 'color'], 'line-opacity': ['get', 'op'], 'line-width': 3, 'line-dasharray': [1, 1.5] } });
       map.addLayer({ id: 'arrows-solid', type: 'line', source: 'arrows', filter: ['==', ['get', 'dash'], false],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-opacity': ['get', 'op'], 'line-width': 4 } });
@@ -117,12 +126,44 @@ const MapView = (() => {
       map.addLayer({ id: 'labels', type: 'symbol', source: 'labels',
         layout: { 'icon-image': ['get', 'img'], 'icon-allow-overlap': true, 'icon-ignore-placement': true },
         paint: { 'icon-opacity': ['get', 'op'] } });
+      // Вузли маршруту, що редагується.
+      map.addLayer({ id: 'vtx', type: 'circle', source: 'vtx',
+        paint: { 'circle-radius': 7, 'circle-color': '#ffffff', 'circle-stroke-color': '#e6a817', 'circle-stroke-width': 3 } });
       ready = true;
       if (pending) { const p = pending; pending = null; setData(p.data); if (p.fit) fit(p.fit); }
       updateGrid();
     });
     map.on('moveend', updateGrid);
+    // Перетягування вузлів маршруту (миша і дотик). Клік без руху — видалити вузол.
+    const startDrag = e => {
+      if (!handlers.onVertex || !e.features || !e.features.length) return;
+      e.preventDefault();
+      drag = { i: e.features[0].properties.i, moved: false, x: e.point.x, y: e.point.y };
+      map.getCanvas().style.cursor = 'grabbing';
+    };
+    const moveDrag = e => {
+      if (!drag) return;
+      if (Math.abs(e.point.x - drag.x) + Math.abs(e.point.y - drag.y) > 3) drag.moved = true;
+      if (!drag.moved) return;
+      vtx[drag.i] = [e.lngLat.lat, e.lngLat.lng];
+      map.getSource('vtx').setData(vtxFc());
+      if (handlers.onVertexMove) handlers.onVertexMove(vtx.slice());
+    };
+    const endDrag = () => {
+      if (!drag) return;
+      const d = drag; drag = null; map.getCanvas().style.cursor = '';
+      skipClick = true; setTimeout(() => { skipClick = false; }, 50);
+      if (handlers.onVertex) handlers.onVertex(d.moved ? { type: 'move', i: d.i, list: vtx.slice() } : { type: 'remove', i: d.i });
+    };
+    let skipClick = false;
+    map.on('mousedown', 'vtx', startDrag);
+    map.on('touchstart', 'vtx', e => { if (e.points && e.points.length === 1) startDrag(e); });
+    map.on('mousemove', moveDrag);
+    map.on('touchmove', moveDrag);
+    map.on('mouseup', endDrag);
+    map.on('touchend', endDrag);
     map.on('click', e => {
+      if (skipClick) return;
       const r = 14, p = e.point;
       const hit = ready ? map.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: ['pts'] }) : [];
       if (hit.length && handlers.onPointClick) handlers.onPointClick(hit[0].properties.id);
@@ -132,7 +173,9 @@ const MapView = (() => {
       if (!ready) return;
       const p = e.point;
       const hit = map.queryRenderedFeatures([[p.x - 10, p.y - 10], [p.x + 10, p.y + 10]], { layers: ['pts'] });
-      map.getCanvas().style.cursor = hit.length && handlers.onPointClick ? 'pointer' : handlers.onMapClick ? 'crosshair' : '';
+      if (drag) return;
+      const onVtx = handlers.onVertex && map.queryRenderedFeatures([[p.x - 8, p.y - 8], [p.x + 8, p.y + 8]], { layers: ['vtx'] }).length;
+      map.getCanvas().style.cursor = onVtx ? 'grab' : hit.length && handlers.onPointClick ? 'pointer' : handlers.onMapClick ? 'crosshair' : '';
     });
   }
   const empty = () => ({ type: 'FeatureCollection', features: [] });
@@ -170,6 +213,12 @@ const MapView = (() => {
       return pf(p.lat, p.lon, { img, op: p.opacity == null ? 1 : p.opacity });
     });
     const rings = (data.rings || []).map(r => pf(r.lat, r.lon, { color: r.color }));
+    const routes = (data.routes || []).filter(r => r.coords.length > 1).map(r => ({ type: 'Feature',
+      geometry: { type: 'LineString', coordinates: r.coords.map(c => [c[1], c[0]]) },
+      properties: { color: r.color, op: r.opacity == null ? 1 : r.opacity, dash: !!r.dashed } }));
+    vtx = (data.vertices || []).map(v => [v[0], v[1]]);
+    map.getSource('routes').setData(fc(routes));
+    map.getSource('vtx').setData(vtxFc());
     map.getSource('arrows').setData(fc(lines));
     map.getSource('heads').setData(fc(heads));
     map.getSource('labels').setData(fc(labels));
@@ -199,5 +248,19 @@ const MapView = (() => {
   function setHandlers(h) { handlers = h; }
   function resize() { if (map) map.resize(); }
 
-  return { init, setData, fit, setGrid, setHandlers, resize, get map() { return map; } };
+  /** Індекс відрізка лінії (масив [lat, lon]), найближчого до точки на екрані. */
+  function nearestSegment(coords, lat, lon) {
+    const P = map.project([lon, lat]);
+    let best = 0, bd = Infinity;
+    for (let i = 1; i < coords.length; i++) {
+      const a = map.project([coords[i - 1][1], coords[i - 1][0]]), b = map.project([coords[i][1], coords[i][0]]);
+      const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, ((P.x - a.x) * dx + (P.y - a.y) * dy) / l2)) : 0;
+      const d = Math.hypot(P.x - (a.x + t * dx), P.y - (a.y + t * dy));
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best; // вставляти перед coords[best]
+  }
+
+  return { init, setData, fit, setGrid, setHandlers, resize, nearestSegment, get map() { return map; } };
 })();

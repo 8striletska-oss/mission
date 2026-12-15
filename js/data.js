@@ -29,6 +29,39 @@ const T = {
   cmp: (a, b) => T.abs(a) - T.abs(b),
 };
 
+/* ---------- Маршрут: вузли між точками «звідки» і «куди» ---------- */
+const Route = {
+  /** Повна лінія маршруту [[lat, lon], …] від точки «звідки» до «куди». */
+  coords(m, mv) {
+    const a = M.pt(m, mv.from), b = M.pt(m, mv.to);
+    if (!a || !b) return [];
+    return [[a.lat, a.lon], ...(mv.route || []), [b.lat, b.lon]];
+  },
+  km(coords) {
+    let d = 0;
+    for (let i = 1; i < coords.length; i++) {
+      const [la1, lo1] = coords[i - 1], [la2, lo2] = coords[i];
+      const r = Math.PI / 180, x = (lo2 - lo1) * r * Math.cos((la1 + la2) / 2 * r), y = (la2 - la1) * r;
+      d += Math.sqrt(x * x + y * y) * 6371;
+    }
+    return d;
+  },
+  /** Швидкість за способом руху, км/год. */
+  speed(how) {
+    const h = (how || '').toLowerCase();
+    if (h.startsWith('пішки +') || h.includes('пішки + техн')) return 10;
+    if (h.startsWith('техн')) return 25;
+    return 4;
+  },
+  /** Час у дорозі, хвилини (лише для заданого маршруту). */
+  minutes(m, mv) {
+    if (!mv.route || !mv.route.length) return null;
+    return Math.round(Route.km(Route.coords(m, mv)) / Route.speed(mv.how) * 60);
+  },
+  fmtKm: km => km.toFixed(1).replace('.', ',') + ' км',
+  fmtMin: min => min >= 60 ? `${Math.floor(min / 60)} год ${String(min % 60).padStart(2, '0')} хв` : `${min} хв`,
+};
+
 const PTYPES = { pos: 'Позиція', mid: 'Проміжна', meet: 'Зустріч' };
 const ROSTER = ['Вітер', 'Грім', 'Яструб', 'Туман', 'Шторм', 'Боцман', 'Дніпро', 'Лиман', 'Кобра', 'Сапсан', 'Ворон', 'Кедр'];
 const PALETTE = ['#e6a817', '#58a6ff', '#bc8cff', '#3fb950', '#39c5cf', '#ff7b72', '#f0883e', '#d2a8ff', '#7ee787'];
@@ -114,6 +147,10 @@ function checkMission(m) {
     if (!mv.how.trim()) out.push(['warn', `${r}: не задано, як рухаються (Як).`]);
     if (!mv.arriveBy) out.push(['warn', `${r}: не задано «прибути не пізніше».`]);
     if (!mv.fallback) out.push(['info', `${r}: немає запасної точки.`]);
+    const dur = Route.minutes(m, mv);
+    if (dur == null) out.push(['info', `${r}: маршрут не задано — учасник бачить лише напрямок.`]);
+    else if (mv.arriveBy && T.abs(mv.depart) + dur > T.abs(mv.arriveBy))
+      out.push(['warn', `${r}: за маршрутом ${Route.fmtKm(Route.km(Route.coords(m, mv)))} ≈ ${Route.fmtMin(dur)} (${mv.how || 'пішки'}) — не встигають до ${T.label(mv.arriveBy)}.`]);
   });
   M.meetings(m).forEach(p => {
     const arr = m.moves.filter(x => x.to === p.id);
@@ -141,7 +178,15 @@ const TestData = {
     const t = T.make;
     const P = (id, name, lat, lon, type, landmark, extra) => Object.assign({ id, name, lat, lon, type, landmark, meetStage: 0, meetAt: null }, extra || {});
     const mv = (id, from, to, who, stage, dep, arr, event, task, how, comms, signal, fallback, fallbackRule) =>
-      ({ id, from, to, who, stage, depart: dep, arriveBy: arr, event, task, how, comms, signal, fallback, fallbackRule });
+      ({ id, from, to, who, stage, depart: dep, arriveBy: arr, event, task, how, comms, signal, fallback, fallbackRule, route: ROUTES[id] || [] });
+    const ROUTES = {
+      k1: [[49.5262, 24.3548], [49.5371, 24.3561], [49.5468, 24.3602], [49.5551, 24.3688]],
+      k2: [[49.5161, 24.4571], [49.5203, 24.4466], [49.5262, 24.4371], [49.5318, 24.4262]],
+      k3: [[49.5655, 24.3871], [49.5703, 24.4012], [49.5781, 24.4103], [49.5839, 24.4211]],
+      k4: [[49.5662, 24.4795], [49.5731, 24.4702], [49.5795, 24.4566], [49.5847, 24.4418]],
+      k5: [[49.5847, 24.4418], [49.5795, 24.4566], [49.5731, 24.4702], [49.5662, 24.4795]],
+      k6: [[49.5318, 24.4061], [49.5281, 24.3913], [49.5248, 24.3779], [49.5221, 24.3688]],
+    };
     const trio = ['Вітер', 'Грім', 'Яструб'], four = ['Шторм', 'Боцман', 'Дніпро', 'Лиман'];
     const groups = {};
     trio.forEach(c => groups[c] = 'A'); groups['Туман'] = 'B'; four.forEach(c => groups[c] = 'C'); groups['Кобра'] = 'D'; groups['Сапсан'] = 'D';
@@ -197,7 +242,8 @@ const TestData = {
       ],
       moves: [
         { id: 'r1', from: 'b1', to: 'b2', who: ['Ворон', 'Кедр'], stage: 1, depart: t(1, '06:30'), arriveBy: t(1, '08:00'), event: 'Прибули',
-          task: '', how: 'Пішки', comms: 'Рація, канал 5', signal: '', fallback: null, fallbackRule: '' },
+          task: '', how: 'Пішки', comms: 'Рація, канал 5', signal: '', fallback: null, fallbackRule: '',
+          route: [[49.5688, 24.4893], [49.5805, 24.4962], [49.5911, 24.5071]] },
       ],
       groups: { 'Ворон': 'E', 'Кедр': 'E' },
       now: { d: 1, m: 0 }, confirms: {}, statuses: {}, log: [], chat: [],
@@ -207,7 +253,7 @@ const TestData = {
 
 /* ---------- Сховище (без бекенда: у браузері, localStorage) ---------- */
 const Store = {
-  KEY: '8sr-missions-v1',
+  KEY: '8sr-missions-v2',
   missions: [],
   selectedId: null,
   load() {

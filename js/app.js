@@ -7,11 +7,12 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 /* Стан інтерфейсу (не зберігається). */
 const ui = {
   stageView: null,   // null — поточний етап
-  mode: 'view',      // view / point / move
+  mode: 'view',      // view / point / move / route (малювання маршруту в формі)
   pick: null,        // точка «звідки» в режимі «+ Рух»
   draft: null,       // форма переміщення
   tab: 3,            // вкладка постановки
   grid: false,
+  routes: true,      // показувати маршрути
   sel: new Set(),    // обрані люди
   simCs: 'Яструб',
   fitFor: null,
@@ -48,23 +49,31 @@ function renderMap(m) {
   const sv = currentStageView(m);
   const pts = m.points.map(p => ({ id: p.id, name: p.name, lat: p.lat, lon: p.lon, kind: p.type,
     highlight: draftMode && (p.id === ui.pick || (ui.draft && (p.id === ui.draft.from || p.id === ui.draft.to))) }));
-  const arrows = [];
+  const arrows = [], routes = [];
   m.moves.forEach(mv => {
     if (ui.draft && mv.id === ui.draft.id) return;
-    let a;
-    if (sv === 0) a = arrowFor(m, mv, { opacity: 0.9, badge: true });
-    else if (mv.stage < sv) a = arrowFor(m, mv, { opacity: draftMode ? 0.3 : 0.3 });
-    else if (mv.stage === sv) a = arrowFor(m, mv, { opacity: 1, label: true });
-    else a = arrowFor(m, mv, { opacity: draftMode ? 0.3 : 0.55, dashed: !draftMode });
+    let a, o;
+    if (sv === 0) o = { opacity: 0.9, badge: true };
+    else if (mv.stage < sv) o = { opacity: 0.3 };
+    else if (mv.stage === sv) o = { opacity: 1, label: true };
+    else o = { opacity: draftMode ? 0.3 : 0.55, dashed: !draftMode };
+    a = arrowFor(m, mv, o);
     if (a) arrows.push(a);
+    if (ui.routes && mv.route && mv.route.length)
+      routes.push({ coords: Route.coords(m, mv), color: M.moveColor(m, mv), opacity: o.opacity, dashed: !!o.dashed });
   });
+  let vertices = [];
+  if (ui.draft && ui.draft.route && ui.draft.route.length) {
+    routes.push({ coords: Route.coords(m, ui.draft), color: '#e6a817', opacity: 1 });
+  }
+  if (ui.draft && ui.mode === 'route') vertices = ui.draft.route || [];
   if (ui.draft) {
     const d = ui.draft, a = M.pt(m, d.from), b = M.pt(m, d.to);
     if (a && b) arrows.push({ id: 'draft', fromLat: a.lat, fromLon: a.lon, toLat: b.lat, toLon: b.lon, color: '#e6a817', opacity: 1, dashed: true,
       label: wrapNames(d.who), sub: `Д${d.day} ${d.time} · етап ${d.stage}`, bend: 0.28 });
   }
   const rings = M.meetings(m).filter(p => sv === 0 || p.meetStage === sv || draftMode).map(p => ({ lat: p.lat, lon: p.lon, color: MEET_COLOR }));
-  MapView.setData({ points: pts, arrows, rings });
+  MapView.setData({ points: pts, arrows, rings, routes, vertices });
   const fitKey = m.id + ':' + m.points.length;
   if (ui.fitFor !== fitKey) { ui.fitFor = fitKey; MapView.fit(m.points); }
 }
@@ -82,9 +91,15 @@ function renderTools(m) {
     tools.push(`<button class="seg ${ui.mode === 'point' ? 'on' : ''}" data-act="mode" data-v="point">+ Точка</button>`);
     tools.push(`<button class="seg ${ui.mode === 'move' ? 'on' : ''}" data-act="mode" data-v="move">+ Рух</button>`);
   }
+  tools.push(`<button class="seg ${ui.routes ? 'on' : ''}" data-act="routes" title="Показувати маршрути">Маршрути</button>`);
   tools.push(`<button class="seg ${ui.grid ? 'on' : ''}" data-act="grid" title="Сітка MGRS">MGRS</button>`);
+  if (ui.mode === 'route') {
+    tools.push(`<button class="seg" data-act="route-undo">↶ Останній вузол</button>`);
+    tools.push(`<button class="seg on" data-act="route-done">Готово</button>`);
+  }
   $('#maptools').innerHTML = tools.join('');
-  const hint = ui.mode === 'point' ? 'Клацніть на мапі, де поставити точку'
+  const hint = ui.mode === 'route' ? 'Клацайте по мапі — додати вузол · тягніть — перемістити · клік по вузлу — видалити'
+    : ui.mode === 'point' ? 'Клацніть на мапі, де поставити точку'
     : ui.mode === 'move' ? (ui.pick ? `Звідки: ${nm(m, ui.pick)} · тепер КУДИ` : 'Оберіть точку ЗВІДКИ') : '';
   $('#hint').hidden = !hint; $('#hint').textContent = hint;
 }
@@ -108,6 +123,7 @@ function moveCard(m, mv, clickable) {
     ${wRow('ЩО', 'подія «' + mv.event + '»')}
     ${wRow('КОЛИ', 'вихід ' + T.label(mv.depart) + (mv.arriveBy ? ', прибути до ' + T.label(mv.arriveBy) : ''))}
     ${to ? `<div class="w"><b>ДЕ</b><span><span class="mono">${esc(Mgrs.format(to.lat, to.lon))}</span>${to.landmark ? '\n' + esc(to.landmark) : ''}</span></div>` : ''}
+    ${routeRow(m, mv)}
     ${wRow('НАВІЩО', mv.task || '— не задано', !mv.task)}
     ${wRow('ЯК', how)}
     ${fb || mv.fallbackRule ? wRow('ЯКЩО ЗРИВ', mv.fallbackRule + (fb ? ` (запасна: ${fb.name})` : '')) : ''}
@@ -123,6 +139,18 @@ function meetCard(m, p) {
     <div class="w"><b>ДЕ</b><span><span class="mono">${esc(Mgrs.format(p.lat, p.lon))}</span>${p.landmark ? '\n' + esc(p.landmark) : ''}</span></div>
     <div class="muted">Після «Зустрілись» — одна група, статуси спільні.</div>
   </div>`;
+}
+
+function routeInfo(m, mv) {
+  if (!mv.route || !mv.route.length) return null;
+  const km = Route.km(Route.coords(m, mv)), min = Route.minutes(m, mv);
+  const late = mv.arriveBy && T.abs(mv.depart) + min > T.abs(mv.arriveBy);
+  return { text: `${Route.fmtKm(km)} · ≈ ${Route.fmtMin(min)} (${(mv.how || 'пішки').toLowerCase()}) · ${mv.route.length} вузл.`, late };
+}
+function routeRow(m, mv) {
+  const r = routeInfo(m, mv);
+  if (!r) return wRow('МАРШРУТ', '— не задано, лише напрямок', true);
+  return wRow('МАРШРУТ', r.text + (r.late ? ' — не встигають до ' + T.hhmm(mv.arriveBy) : ''), r.late);
 }
 
 /* ---------- Шкала часу (SVG) ---------- */
@@ -312,6 +340,12 @@ function moveForm(m, d) {
       <input class="field" style="width:90px" data-field="d-arriveTime" value="${esc(d.arriveTime)}" placeholder="09:30"></div>
     ${okTime ? '' : '<div style="color:var(--red);font-size:12px;margin-top:4px">Час виходу у форматі 05:00</div>'}
     <label class="lbl">ЕТАП</label><div class="chips">${Array.from({ length: maxSt + 1 }, (_, i) => i + 1).map(s => `<button class="schip ${d.stage === s ? 'on' : ''}" data-act="d-set" data-k="stage" data-v="${s}">${s > maxSt ? '+ ' + s : s}</button>`).join('')}</div>
+    <label class="lbl">ДЕ — МАРШРУТ</label>
+    ${(() => { const r = routeInfo(m, Object.assign({}, d, { depart: T.make(d.day, d.time) || { d: d.day, m: 0 }, arriveBy: T.make(d.arriveDay, d.arriveTime) }));
+      return `<div class="row" style="flex-wrap:wrap"><span class="grow ${r && r.late ? 'miss' : ''}" style="${r && r.late ? 'color:var(--accent)' : ''}">${r ? esc(r.text) + (r.late ? ' — не встигають' : '') : '<span class="muted">Не задано: учасник побачить лише напрямок.</span>'}</span>
+        ${ui.mode === 'route' ? '<button class="btn sm" data-act="route-done">Готово</button>'
+          : `<button class="btn sec sm" data-act="route-draw">${r ? 'Змінити на мапі' : 'Намалювати на мапі'}</button>`}
+        ${r ? '<button class="btn danger sm" data-act="route-clear">Очистити</button>' : ''}</div>`; })()}
     <label class="lbl">НАВІЩО — ЗАДАЧА (БАЧАТЬ ТІ, ХТО ЇДЕ)</label><textarea class="field" data-field="d-task" placeholder="Напр.: забрати трійку Вітра і привезти на ДУБ">${esc(d.task)}</textarea>
     <label class="lbl">ЯК</label><div class="chips">${['Пішки', 'Техніка', 'Пішки + техніка'].map(x => `<button class="chip ${d.how === x ? 'on' : ''}" data-act="d-set" data-k="how" data-v="${x}">${x}</button>`).join('')}</div>
     <input class="field" style="margin-top:6px" data-field="d-how" value="${esc(d.how)}" placeholder="Уточнення: яка техніка">
@@ -344,8 +378,19 @@ function render() {
   panel.innerHTML = !m ? '<p class="muted">Місій немає. Натисніть «+ Нова місія».</p>' : m.published ? progressPanel(m) : planPanel(m);
   panel.scrollTop = scroll;
   renderMap(m);
+  const routeMode = m && !m.published && ui.mode === 'route' && ui.draft;
   MapView.setHandlers({
-    onMapClick: m && !m.published && ui.mode === 'point' ? (lat, lon) => {
+    onVertex: routeMode ? ev => {
+      if (ev.type === 'remove') ui.draft.route.splice(ev.i, 1); else ui.draft.route = ev.list;
+      render();
+    } : null,
+    onVertexMove: routeMode ? list => { ui.draft.route = list; renderMap(m); } : null,
+    onMapClick: routeMode ? (lat, lon) => {
+      const full = Route.coords(m, ui.draft);
+      const at = MapView.nearestSegment(full, lat, lon); // вставити перед full[at]
+      ui.draft.route.splice(at - 1, 0, [lat, lon]);
+      render();
+    } : m && !m.published && ui.mode === 'point' ? (lat, lon) => {
       Store.update(m.id, x => { x.points.push({ id: newId('p'), name: 'ТОЧКА ' + (x.points.length + 1), lat, lon, type: 'mid', landmark: '', meetStage: 0, meetAt: null }); return x; });
       ui.mode = 'view'; ui.tab = 1; render();
     } : null,
@@ -355,7 +400,7 @@ function render() {
       else {
         const maxSt = Math.max(0, ...M.stages(m));
         ui.draft = { id: null, from: ui.pick, to: id, who: [], stage: maxSt + 1, day: m.days, time: '09:00', arriveDay: m.days, arriveTime: '',
-          event: 'Прибули', task: '', how: 'Пішки', comms: '', signal: '', fallback: null, fallbackRule: '' };
+          event: 'Прибули', task: '', how: 'Пішки', comms: '', signal: '', fallback: null, fallbackRule: '', route: [] };
         ui.pick = null; ui.mode = 'view'; ui.tab = 3;
       }
       render();
@@ -380,7 +425,7 @@ function act(a, el) {
     case 'new': Store.newDraft(); Object.assign(ui, { stageView: null, mode: 'view', pick: null, draft: null, tab: 1 }); break;
     case 'reset': if (!confirm('Повернути тестові дані? Усі ваші зміни зникнуть.')) return; Store.reset(); ui.fitFor = null; ui.draft = null; ui.stageView = null; break;
     case 'grid': ui.grid = !ui.grid; MapView.setGrid(ui.grid); break;
-    case 'mode': ui.mode = v; ui.pick = null; if (v === 'move') ui.draft = null; break;
+    case 'mode': ui.mode = v; ui.pick = null; if (v === 'move' || v === 'point') ui.draft = null; break;
     case 'stage': ui.stageView = +v; break;
     case 'tab': ui.tab = +v; break;
     case 'group': case 'split': Actions.regroup(m.id, [...ui.sel], a === 'split'); ui.sel = new Set(); break;
@@ -415,7 +460,8 @@ function act(a, el) {
       const mv = m.moves.find(x => x.id === id); if (!mv) return;
       ui.draft = { id: mv.id, from: mv.from, to: mv.to, who: mv.who.slice(), stage: mv.stage, day: mv.depart.d, time: T.hhmm(mv.depart),
         arriveDay: mv.arriveBy ? mv.arriveBy.d : mv.depart.d, arriveTime: mv.arriveBy ? T.hhmm(mv.arriveBy) : '',
-        event: mv.event, task: mv.task, how: mv.how, comms: mv.comms, signal: mv.signal, fallback: mv.fallback, fallbackRule: mv.fallbackRule };
+        event: mv.event, task: mv.task, how: mv.how, comms: mv.comms, signal: mv.signal, fallback: mv.fallback, fallbackRule: mv.fallbackRule,
+        route: (mv.route || []).map(c => c.slice()) };
       document.getElementById('panel').scrollTop = 0; break;
     }
     case 'move-del': up(x => x.moves = x.moves.filter(mv => mv.id !== id)); break;
@@ -429,14 +475,19 @@ function act(a, el) {
       if (k === 'day' && ui.draft.arriveDay < +v) ui.draft.arriveDay = +v;
       break;
     }
-    case 'd-cancel': ui.draft = null; break;
+    case 'd-cancel': ui.draft = null; ui.mode = 'view'; break;
+    case 'route-draw': ui.mode = 'route'; ui.pick = null; break;
+    case 'route-done': ui.mode = 'view'; break;
+    case 'route-undo': if (ui.draft && ui.draft.route.length) ui.draft.route.pop(); break;
+    case 'route-clear': if (ui.draft) ui.draft.route = []; break;
+    case 'routes': ui.routes = !ui.routes; break;
     case 'd-save': {
       const d = ui.draft;
       const mv = { id: d.id || newId('mv'), from: d.from, to: d.to, who: d.who, stage: d.stage, depart: T.make(d.day, d.time) || { d: d.day, m: 0 },
         arriveBy: T.make(d.arriveDay, d.arriveTime), event: d.event, task: d.task.trim(), how: d.how.trim(), comms: d.comms.trim(), signal: d.signal.trim(),
-        fallback: d.fallback, fallbackRule: d.fallbackRule.trim() };
+        fallback: d.fallback, fallbackRule: d.fallbackRule.trim(), route: d.route || [] };
       up(x => { if (d.id) x.moves = x.moves.map(q => q.id === d.id ? mv : q); else x.moves.push(mv); });
-      ui.stageView = d.stage; ui.draft = null; break;
+      ui.stageView = d.stage; ui.draft = null; ui.mode = 'view'; break;
     }
     case 'publish': Actions.publish(m.id); ui.stageView = null; toast('Опубліковано. Учасникам піде push (у проді).'); break;
     default: return;
@@ -460,6 +511,7 @@ document.addEventListener('input', e => { if (e.target.dataset.field) field(e.ta
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.dataset.field === 'chat') act('chat-send', e.target);
   if (e.key === 'Escape' && (ui.mode !== 'view' || ui.pick)) { ui.mode = 'view'; ui.pick = null; render(); }
+  if (e.key === 'Enter' && ui.mode === 'route' && !e.target.dataset.field) { ui.mode = 'view'; render(); }
 });
 
 /** Поля форм: під час набору — тихо в модель, на «change» — перемалювати. */
