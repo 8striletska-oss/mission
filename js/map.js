@@ -6,7 +6,7 @@
 
 const MapView = (() => {
   let map = null, ready = false, pending = null, gridOn = false;
-  let handlers = { onMapClick: null, onPointClick: null, onVertex: null };
+  let handlers = { onMapClick: null, onPointClick: null, onVertex: null, onHover: null, onTap: null };
   let vtx = [], drag = null;
   const vtxFc = () => fc(vtx.map((v, i) => pf(v[0], v[1], { i })));
   const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
@@ -168,7 +168,17 @@ const MapView = (() => {
       const hit = ready ? map.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: ['pts'] }) : [];
       if (hit.length && handlers.onPointClick) handlers.onPointClick(hit[0].properties.id);
       else if (handlers.onMapClick) handlers.onMapClick(e.lngLat.lat, e.lngLat.lng);
+      else if (handlers.onTap) handlers.onTap(pick(p), p);
     });
+    // Підказки: наведення мишею.
+    let hoverKey = null;
+    map.on('mousemove', e => {
+      if (!ready || drag || !handlers.onHover) return;
+      const t = pick(e.point), k = t ? t.kind + ':' + t.id : null;
+      if (k !== hoverKey || t) { hoverKey = k; handlers.onHover(t, e.point); }
+    });
+    map.getCanvas().addEventListener('mouseleave', () => { hoverKey = null; if (handlers.onHover) handlers.onHover(null); });
+    map.on('movestart', () => { if (handlers.onMapMove) handlers.onMapMove(); });
     map.on('mousemove', e => {
       if (!ready) return;
       const p = e.point;
@@ -190,14 +200,14 @@ const MapView = (() => {
       const c = curve(a);
       const body = c.filter(p => p[2] >= 0.07 && p[2] <= 0.88);
       lines.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: body.map(p => [p[0], p[1]]) },
-        properties: { color: a.color, op: a.opacity == null ? 1 : a.opacity, dash: !!a.dashed } });
+        properties: { mid: a.id, color: a.color, op: a.opacity == null ? 1 : a.opacity, dash: !!a.dashed } });
       const tip = c.find(p => p[2] >= 0.88), pre = c.filter(p => p[2] <= 0.8).pop();
-      heads.push(pf(tip[1], tip[0], { color: a.color, op: a.opacity == null ? 1 : a.opacity, rot: bearing(pre, tip) }));
+      heads.push(pf(tip[1], tip[0], { mid: a.id, color: a.color, op: a.opacity == null ? 1 : a.opacity, rot: bearing(pre, tip) }));
       const mid = c[Math.floor(c.length / 2)];
       let img = null;
       if (a.label) { img = 'lab_' + hash(a.label.join('|') + a.sub + a.color); ensureImage(img, () => pill(a.label, a.sub, a.color)); }
       else if (a.badge != null) { img = 'bad_' + hash(a.badge + a.color); ensureImage(img, () => badgeImg(a.badge, a.color)); }
-      if (img) labels.push(pf(mid[1], mid[0], { img, op: a.label ? 1 : (a.opacity == null ? 1 : a.opacity) }));
+      if (img) labels.push(pf(mid[1], mid[0], { mid: a.id, img, op: a.label ? 1 : (a.opacity == null ? 1 : a.opacity) }));
     });
     const pts = (data.points || []).map(p => pf(p.lat, p.lon, {
       id: p.id,
@@ -215,7 +225,7 @@ const MapView = (() => {
     const rings = (data.rings || []).map(r => pf(r.lat, r.lon, { color: r.color }));
     const routes = (data.routes || []).filter(r => r.coords.length > 1).map(r => ({ type: 'Feature',
       geometry: { type: 'LineString', coordinates: r.coords.map(c => [c[1], c[0]]) },
-      properties: { color: r.color, op: r.opacity == null ? 1 : r.opacity, dash: !!r.dashed } }));
+      properties: { mid: r.id, color: r.color, op: r.opacity == null ? 1 : r.opacity, dash: !!r.dashed } }));
     vtx = (data.vertices || []).map(v => [v[0], v[1]]);
     map.getSource('routes').setData(fc(routes));
     map.getSource('vtx').setData(vtxFc());
@@ -247,6 +257,17 @@ const MapView = (() => {
   function setGrid(on) { gridOn = on; updateGrid(); }
   function setHandlers(h) { handlers = h; }
   function resize() { if (map) map.resize(); }
+
+  /** Що під курсором: точка, потім підпис стрілки, потім лінія стрілки чи маршруту. */
+  function pick(p) {
+    if (!ready) return null;
+    const q = (r, layers) => map.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers });
+    let f = q(11, ['pts']);
+    if (f.length) return { kind: 'point', id: f[0].properties.id };
+    f = q(2, ['labels']).concat(q(6, ['heads', 'arrows-solid', 'arrows-dash', 'routes', 'routes-dash']));
+    const hit = f.find(x => x.properties.mid && x.properties.mid !== 'draft');
+    return hit ? { kind: 'move', id: hit.properties.mid } : null;
+  }
 
   /** Індекс відрізка лінії (масив [lat, lon]), найближчого до точки на екрані. */
   function nearestSegment(coords, lat, lon) {

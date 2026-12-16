@@ -120,3 +120,16 @@ label.lbl { display: block; font-size: 11.5px; font-weight: 700; color: var(--te
 .tline { width: 100%; display: block; }
 .draftnote { color: var(--accent); font-size: 12px; font-weight: 700; }
 .sim { border: 1px dashed var(--border); border-radius: 12px; padding: 12px; margin-top: 10px; }
+
+/* Спливаючі підказки на мапі */
+.tip { position: absolute; z-index: 5; max-width: 340px; min-width: 220px; background: rgba(13,17,23,0.96); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.4; box-shadow: 0 6px 20px rgba(0,0,0,.45); pointer-events: none; }
+.tip .thead { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.tip .thead b { font-size: 14px; }
+.tip .tsec { margin-top: 8px; font-size: 11px; font-weight: 700; color: var(--text2); letter-spacing: .4px; text-transform: uppercase; }
+.tip .trow { display: flex; gap: 7px; align-items: baseline; margin-top: 3px; }
+.tip .tdot { width: 8px; height: 8px; border-radius: 4px; flex: none; transform: translateY(-1px); }
+.tip .tst { font-weight: 700; }
+.tip .tst.ok { color: var(--green); } .tip .tst.move { color: var(--blue); } .tip .tst.delay { color: var(--accent); }
+.tip .tst.problem { color: var(--red); } .tip .tst.wait { color: var(--text2); }
+.tip .tfoot { margin-top: 8px; font-size: 11px; color: var(--text2); }

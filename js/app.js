@@ -60,7 +60,7 @@ function renderMap(m) {
     a = arrowFor(m, mv, o);
     if (a) arrows.push(a);
     if (ui.routes && mv.route && mv.route.length)
-      routes.push({ coords: Route.coords(m, mv), color: M.moveColor(m, mv), opacity: o.opacity, dashed: !!o.dashed });
+      routes.push({ id: mv.id, coords: Route.coords(m, mv), color: M.moveColor(m, mv), opacity: o.opacity, dashed: !!o.dashed });
   });
   let vertices = [];
   if (ui.draft && ui.draft.route && ui.draft.route.length) {
@@ -153,48 +153,6 @@ function routeRow(m, mv) {
   return wRow('МАРШРУТ', r.text + (r.late ? ' — не встигають до ' + T.hhmm(mv.arriveBy) : ''), r.late);
 }
 
-/* ---------- Шкала часу (SVG) ---------- */
-function timeline(m) {
-  const rows = [];
-  m.moves.forEach(mv => { const k = mv.who.join(' · '); if (!rows.includes(k)) rows.push(k); });
-  if (!rows.length) return '<div class="muted">Переміщень немає</div>';
-  const st = m.moves.map(x => T.abs(x.depart)), en = m.moves.map(x => T.abs(x.arriveBy || T.add(x.depart, 150)));
-  const t0 = Math.floor(Math.min(...st) / 60) * 60 - 30, t1 = Math.ceil(Math.max(...en) / 60) * 60 + 30;
-  const W = 420, RH = 34, H = rows.length * RH + 20;
-  const x = t => ((t - t0) / (t1 - t0) * W).toFixed(1);
-  const cur = M.currentStage(m);
-  let s = `<svg class="tline" viewBox="0 0 ${W} ${H}" role="img" aria-label="Шкала часу місії">`;
-  for (let d = 1; d <= m.days + 1; d++) {
-    const a = d * 1440;
-    if (a >= t0 && a <= t1) s += `<line x1="${x(a)}" x2="${x(a)}" y1="0" y2="${H - 14}" stroke="#30363d" stroke-width="2"/><text x="${+x(a) + 3}" y="${H - 3}" fill="#8b949e" font-size="10" font-weight="700">Д${d}</text>`;
-  }
-  for (let h = (Math.floor(t0 / 180) + 1) * 180; h < t1; h += 180)
-    if (h % 1440) s += `<text x="${+x(h) - 6}" y="${H - 3}" fill="#8b949e" font-size="10">${String((h % 1440) / 60).padStart(2, '0')}</text>`;
-  rows.forEach((k, i) => {
-    const top = i * RH;
-    s += `<text x="0" y="${top + 11}" fill="#c9d1d9" font-size="10.5" font-weight="600">${esc(k)}</text>`;
-    s += `<line x1="0" x2="${W}" y1="${top + RH - 2}" y2="${top + RH - 2}" stroke="#21262d"/>`;
-    m.moves.filter(mv => mv.who.join(' · ') === k).forEach(mv => {
-      const col = M.moveColor(m, mv), a = +x(T.abs(mv.depart)), b = +x(T.abs(mv.arriveBy || T.add(mv.depart, 150)));
-      const y = top + 16, bh = 11;
-      const title = `<title>${esc(nm(m, mv.from))} → ${esc(nm(m, mv.to))}</title>`;
-      if (m.confirms[mv.id]) s += `<rect x="${a}" y="${y}" width="${b - a}" height="${bh}" rx="3" fill="${col}">${title}</rect>`;
-      else if (m.published && mv.stage === cur) {
-        const n = Math.min(Math.max(+x(T.abs(m.now)), a), b);
-        s += `<rect x="${a}" y="${y}" width="${b - a}" height="${bh}" rx="3" fill="${col}" fill-opacity=".35">${title}</rect><rect x="${a}" y="${y}" width="${n - a}" height="${bh}" rx="3" fill="${col}"/>`;
-      } else s += `<rect x="${a + 1}" y="${y + 1}" width="${Math.max(0, b - a - 2)}" height="${bh - 2}" rx="3" fill="none" stroke="${col}" stroke-width="2">${title}</rect>`;
-      const to = M.pt(m, mv.to);
-      if (to && to.type === 'meet' && to.meetAt) {
-        const mx = +x(T.abs(to.meetAt)), my = y + bh / 2;
-        s += `<rect x="${mx - 5}" y="${my - 5}" width="10" height="10" fill="${MEET_COLOR}" transform="rotate(45 ${mx} ${my})"/>`;
-      }
-    });
-  });
-  if (m.published && !M.finished(m) && T.abs(m.now) >= t0 && T.abs(m.now) <= t1)
-    s += `<line x1="${x(T.abs(m.now))}" x2="${x(T.abs(m.now))}" y1="0" y2="${H - 16}" stroke="#f85149" stroke-width="3"/>`;
-  return s + '</svg><div class="muted" style="margin-top:4px">■ виконано · ▨ в дорозі · □ план · <span style="color:var(--meet)">◆ зустріч</span>' + (m.published ? ' · <span style="color:#f85149">│ зараз</span>' : '') + '</div>';
-}
-
 /* ---------- Люди і групи ---------- */
 function peopleBlock(m, onlyParticipants) {
   const people = onlyParticipants ? M.participants(m) : ROSTER;
@@ -233,7 +191,6 @@ function progressPanel(m) {
     m.moves.filter(x => x.stage === sv).forEach(mv => h += moveCard(m, mv, false));
     M.meetings(m).filter(p => p.meetStage === sv).forEach(p => h += meetCard(m, p));
   }
-  h += '<h2 class="sect">ШКАЛА ЧАСУ</h2>' + timeline(m);
   h += '<h2 class="sect">ЛЮДИ І ГРУПИ</h2><div class="muted">Позначте кількох і натисніть «Група» — статус будь-кого стане спільним для всіх у групі.</div>' + peopleBlock(m, true);
   h += `<h2 class="sect">МЕТА (БАЧИТЕ ЛИШЕ ВИ)</h2><div>${esc(m.goal || '—')}</div>`;
 
@@ -241,12 +198,14 @@ function progressPanel(m) {
   const ps = M.participants(m);
   if (!ps.includes(ui.simCs)) ui.simCs = ps[0] || '';
   const nx = ui.simCs ? M.stepsOf(m, ui.simCs).find(s => !m.confirms[s.key]) : null;
-  const nxText = nx ? (nx.move ? `${nx.move.event} · ${nm(m, nx.move.to)}` : 'Зустрілись на ' + nx.meet.name) : 'усе виконано';
+  const needDepart = nx && nx.move && !(m.departed || {})[nx.key];
+  const nxText = !nx ? 'усе виконано' : needDepart ? `Вийшли з ${nm(m, nx.move.from)}` : nx.move ? `${nx.move.event} · ${nm(m, nx.move.to)}` : 'Зустрілись на ' + nx.meet.name;
   h += `<h2 class="sect">ТЕСТ: ВІДМІТКИ ВІД ІМЕНІ УЧАСНИКА</h2><div class="sim">
     <div class="row"><select class="field" style="width:auto" data-field="simCs">${ps.map(cs => `<option ${cs === ui.simCs ? 'selected' : ''}>${esc(cs)}</option>`).join('')}</select>
       <span class="muted grow">наступний крок: ${esc(nxText)}</span></div>
     <div class="row" style="margin-top:8px;flex-wrap:wrap">
-      <button class="btn sm" data-act="sim-confirm" ${nx ? '' : 'disabled'}>${esc(nx ? (nx.move ? nx.move.event : 'Зустрілись') : 'Виконано')}</button>
+      ${needDepart ? '<button class="btn sm" data-act="sim-depart">Вийшли</button>' : ''}
+      <button class="btn ${needDepart ? 'sec' : ''} sm" data-act="sim-confirm" ${nx ? '' : 'disabled'}>${esc(nx ? (nx.move ? nx.move.event : 'Зустрілись') : 'Виконано')}</button>
       <button class="btn sec sm" data-act="sim-flag" data-k="delay">Затримка</button>
       <button class="btn danger sm" data-act="sim-flag" data-k="problem">Проблема</button>
       <button class="btn sec sm" data-act="sim-flag" data-k="move">Все гаразд</button></div>
@@ -368,6 +327,78 @@ function planCheck(m, issues) {
   return h;
 }
 
+/* ---------- Спливаючі підказки ---------- */
+const dot = c => `<span class="tdot" style="background:${c}"></span>`;
+function statusLine(m, g) {
+  const st = m.statuses[g];
+  return st ? ` — <span class="tst ${pillCls(st.kind)}">${esc(st.text)}</span> <span class="muted">${esc(st.by)}, ${T.hhmm(st.at)}</span>` : '';
+}
+function groupRows(m, names, extra) {
+  return M.byGroup(m, names).map(e => `<div class="trow">${dot(M.groupColor(m, e.g))}<span><b>${esc(e.names.join(' · '))}</b>${extra ? extra(e) : ''}</span></div>`).join('');
+}
+function moveTiming(m, mv) {
+  const st = M.moveState(m, mv), dep = (m.departed || {})[mv.id], c = m.confirms[mv.id];
+  const until = mv.arriveBy ? ', до ' + T.hhmm(mv.arriveBy) : '';
+  if (st === 'done') return `прибули о ${T.hhmm(c.at)}`;
+  if (st === 'transit') return `в дорозі з ${T.hhmm(dep.at)}${until}`;
+  return `ще не вийшли · вихід ${T.label(mv.depart)}${until}`;
+}
+function tipPoint(m, p) {
+  let h = `<div class="thead"><b>${esc(p.name)}</b><span class="muted">${esc(PTYPES[p.type].toLowerCase())}${p.type === 'meet' && p.meetAt ? ' · ' + T.label(p.meetAt) : ''}</span></div>`;
+  if (m.published) {
+    const here = M.participants(m).filter(cs => { const ps = M.position(m, cs); return ps && ps.state === 'at' && ps.point === p.id; });
+    h += '<div class="tsec">Зараз тут</div>' + (here.length ? groupRows(m, here, e => statusLine(m, e.g)) : '<div class="muted">нікого</div>');
+    const cur = M.currentStage(m);
+    const coming = m.moves.filter(mv => mv.to === p.id && mv.stage === cur && M.moveState(m, mv) !== 'done');
+    if (coming.length) {
+      h += `<div class="tsec">Прямують сюди · етап ${cur}</div>`;
+      coming.forEach(mv => { h += groupRows(m, mv.who, () => ` — ${moveTiming(m, mv)} <span class="muted">з ${esc(nm(m, mv.from))}</span>`); });
+    }
+    h += `<div class="tfoot">за відмітками · ${T.label(m.now)}</div>`;
+  } else {
+    // Чернетка: хто буде на точці по етапах.
+    const start = ROSTER.filter(cs => { const f = m.moves.filter(x => x.who.includes(cs)).sort((a, b) => a.stage - b.stage)[0]; return f && f.from === p.id; });
+    let any = false;
+    if (start.length) { h += '<div class="tsec">На початку</div>' + groupRows(m, start); any = true; }
+    M.stages(m).forEach(s => {
+      const arr = m.moves.filter(x => x.stage === s && x.to === p.id), dep = m.moves.filter(x => x.stage === s && x.from === p.id);
+      if (!arr.length && !dep.length) return;
+      any = true;
+      h += `<div class="tsec">Етап ${s}</div>`;
+      arr.forEach(x => h += groupRows(m, x.who, () => ` — прибувають${x.arriveBy ? ' до ' + T.label(x.arriveBy) : ''} <span class="muted">з ${esc(nm(m, x.from))}</span>`));
+      dep.forEach(x => h += groupRows(m, x.who, () => ` — вирушають ${T.label(x.depart)} <span class="muted">на ${esc(nm(m, x.to))}</span>`));
+    });
+    if (!any) h += '<div class="muted" style="margin-top:6px">Ніхто не планується</div>';
+  }
+  return h;
+}
+function tipMove(m, mv) {
+  const state = M.moveState(m, mv);
+  const lbl = !m.published ? 'план' : { done: 'виконано', transit: 'в дорозі', wait: mv.stage === M.currentStage(m) ? 'поточний етап' : 'план' }[state];
+  let h = `<div class="thead"><b>${esc(nm(m, mv.from))} → ${esc(nm(m, mv.to))}</b><span class="muted">етап ${mv.stage} · ${lbl}</span></div>`;
+  h += '<div class="tsec">Хто</div>' + groupRows(m, mv.who, m.published ? (e => statusLine(m, e.g)) : null);
+  h += '<div class="tsec">Коли</div><div>' + (m.published ? moveTiming(m, mv) : `вихід ${T.label(mv.depart)}${mv.arriveBy ? ', до ' + T.label(mv.arriveBy) : ''}`) + '</div>';
+  const r = routeInfo(m, mv);
+  h += '<div class="tsec">Маршрут</div><div' + (r && r.late ? ' style="color:var(--accent)"' : '') + '>' +
+    (r ? esc(r.text) + (r.late ? ' — не встигають' : '') : '<span class="muted">не задано, лише напрямок</span>') + '</div>';
+  return h;
+}
+const tip = { pinned: false };
+function showTip(target, p) {
+  const el = $('#tip'), m = Store.current();
+  if (!target || !m) { el.hidden = true; tip.pinned = false; return; }
+  let html = null;
+  if (target.kind === 'point') { const pt = M.pt(m, target.id); if (pt) html = tipPoint(m, pt); }
+  else { const mv = m.moves.find(x => x.id === target.id); if (mv) html = tipMove(m, mv); }
+  if (!html) { el.hidden = true; return; }
+  el.innerHTML = html; el.hidden = false;
+  const box = el.parentElement.getBoundingClientRect(), w = el.offsetWidth, hh = el.offsetHeight;
+  let x = p.x + 16, y = p.y + 16;
+  if (x + w > box.width - 8) x = Math.max(8, p.x - w - 16);
+  if (y + hh > box.height - 8) y = Math.max(8, box.height - hh - 8);
+  el.style.left = x + 'px'; el.style.top = y + 'px';
+}
+
 /* ---------- Головний рендер ---------- */
 function render() {
   const m = Store.current();
@@ -379,7 +410,11 @@ function render() {
   panel.scrollTop = scroll;
   renderMap(m);
   const routeMode = m && !m.published && ui.mode === 'route' && ui.draft;
+  showTip(null);
   MapView.setHandlers({
+    onHover: (t, p) => { if (!tip.pinned || t) { tip.pinned = false; showTip(t, p); } },
+    onTap: ui.mode === 'view' ? (t, p) => { showTip(t, p); tip.pinned = !!t; } : null,
+    onMapMove: () => showTip(null),
     onVertex: routeMode ? ev => {
       if (ev.type === 'remove') ui.draft.route.splice(ev.i, 1); else ui.draft.route = ev.list;
       render();
@@ -429,6 +464,7 @@ function act(a, el) {
     case 'stage': ui.stageView = +v; break;
     case 'tab': ui.tab = +v; break;
     case 'group': case 'split': Actions.regroup(m.id, [...ui.sel], a === 'split'); ui.sel = new Set(); break;
+    case 'sim-depart': Actions.depart(m.id, ui.simCs); break;
     case 'sim-confirm': Actions.confirm(m.id, ui.simCs); ui.stageView = null; break;
     case 'sim-flag': Actions.flag(m.id, ui.simCs, el.dataset.k, { delay: 'Затримка', problem: 'Проблема', move: 'Рухаємось далі' }[el.dataset.k]); break;
     case 'chat-send': {

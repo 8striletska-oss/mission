@@ -111,6 +111,38 @@ const M = {
     return PALETTE[i % PALETTE.length];
   },
   moveColor: (m, mv) => mv.who.length ? M.groupColor(m, M.groupOf(m, mv.who[0])) : '#8b949e',
+  /**
+   * Де людина зараз — лише за відмітками (геолокації немає):
+   *   { state: 'transit', move } — відмітила «Вийшли», ще не «Прибули»;
+   *   { state: 'at', point }     — на точці (до виходу — на точці виходу);
+   *   null                       — не задіяна в місії.
+   */
+  position(m, cs) {
+    const steps = M.stepsOf(m, cs);
+    if (!steps.length) return null;
+    const next = steps.find(s => !m.confirms[s.key]);
+    if (!next) { const last = steps[steps.length - 1]; return { state: 'at', point: last.move ? last.move.to : last.meet.id }; }
+    if (next.meet) return { state: 'at', point: next.meet.id };
+    if ((m.departed || {})[next.key]) return { state: 'transit', move: next.move };
+    return { state: 'at', point: next.move.from };
+  },
+  /** Стан переміщення: done / transit / wait (ще не вийшли). */
+  moveState(m, mv) {
+    if (m.confirms[mv.id]) return 'done';
+    if ((m.departed || {})[mv.id]) return 'transit';
+    return 'wait';
+  },
+  /** Розбити список позивних на групи (за поточними групами місії). */
+  byGroup(m, names) {
+    const out = [];
+    names.forEach(cs => {
+      const g = M.groupOf(m, cs);
+      let e = out.find(x => x.g === g);
+      if (!e) out.push(e = { g, names: [] });
+      e.names.push(cs);
+    });
+    return out;
+  },
   /** Кроки учасника: його переміщення і зустрічі. */
   stepsOf(m, cs) {
     const out = [];
@@ -213,6 +245,10 @@ const TestData = {
       groups,
       now: t(2, '06:10'),
       confirms: { k1: { by: 'Грім', at: t(1, '08:52') }, k2: { by: 'Туман', at: t(1, '09:47') } },
+      departed: {
+        k1: { by: 'Вітер', at: t(1, '06:03') }, k2: { by: 'Туман', at: t(1, '07:34') },
+        k3: { by: 'Яструб', at: t(2, '05:02') }, k4: { by: 'Лиман', at: t(2, '05:34') },
+      },
       statuses: {
         A: { kind: 'move', text: 'В дорозі → КРУГ', by: 'Яструб', at: t(2, '05:02') },
         B: { kind: 'ok', text: 'Передав · ЯСЕН', by: 'Туман', at: t(1, '09:47') },
@@ -246,14 +282,14 @@ const TestData = {
           route: [[49.5688, 24.4893], [49.5805, 24.4962], [49.5911, 24.5071]] },
       ],
       groups: { 'Ворон': 'E', 'Кедр': 'E' },
-      now: { d: 1, m: 0 }, confirms: {}, statuses: {}, log: [], chat: [],
+      now: { d: 1, m: 0 }, confirms: {}, departed: {}, statuses: {}, log: [], chat: [],
     };
   },
 };
 
 /* ---------- Сховище (без бекенда: у браузері, localStorage) ---------- */
 const Store = {
-  KEY: '8sr-missions-v2',
+  KEY: '8sr-missions-v3',
   missions: [],
   selectedId: null,
   load() {
@@ -262,6 +298,7 @@ const Store = {
       if (raw) { const s = JSON.parse(raw); Store.missions = s.missions; Store.selectedId = s.selectedId; }
     } catch (e) { /* немає доступу до сховища — працюємо в пам'яті */ }
     if (!Store.missions || !Store.missions.length) Store.reset(false);
+    Store.missions.forEach(m => { m.departed = m.departed || {}; });
   },
   save() {
     try { localStorage.setItem(Store.KEY, JSON.stringify({ missions: Store.missions, selectedId: Store.selectedId })); } catch (e) { }
@@ -284,7 +321,7 @@ const Store = {
     const d = new Date(); d.setDate(d.getDate() + 7);
     const m = {
       id: newId('m'), name: 'НОВА', start: d.toISOString().slice(0, 10), days: 1, published: false, goal: '', checklist: [],
-      points: [], moves: [], groups: {}, now: { d: 1, m: 0 }, confirms: {}, statuses: {}, log: [], chat: [],
+      points: [], moves: [], groups: {}, now: { d: 1, m: 0 }, confirms: {}, departed: {}, statuses: {}, log: [], chat: [],
     };
     Store.missions.push(m); Store.selectedId = m.id; Store.save();
     return m;
@@ -302,6 +339,19 @@ const Actions = {
     const n = new Date(); const c = { d: m.now.d, m: n.getHours() * 60 + n.getMinutes() };
     return T.cmp(c, m.now) < 0 ? m.now : c;
   },
+  /** Учасник відмітив «Вийшли» — уся група тепер у дорозі. */
+  depart(mid, cs) {
+    Store.update(mid, m => {
+      const step = M.stepsOf(m, cs).find(s => !m.confirms[s.key]);
+      if (!step || !step.move || m.departed[step.key]) return m;
+      const at = Actions.clock(m), g = M.groupOf(m, cs);
+      m.now = at;
+      m.departed[step.key] = { by: cs, at };
+      m.statuses[g] = { kind: 'move', text: 'В дорозі → ' + ((M.pt(m, step.move.to) || {}).name || '?'), by: cs, at };
+      m.log.unshift({ at, who: cs, what: `Вийшли з ${(M.pt(m, step.move.from) || {}).name || '?'} (група ${M.members(m, g).length})` });
+      return m;
+    });
+  },
   /** Підтвердити наступний крок учасника. Статус стає спільним для всієї групи. */
   confirm(mid, cs) {
     Store.update(mid, m => {
@@ -310,6 +360,7 @@ const Actions = {
       const at = Actions.clock(m), g = M.groupOf(m, cs);
       m.now = at;
       m.confirms[step.key] = { by: cs, at };
+      if (step.move && !m.departed[step.key]) m.departed[step.key] = { by: cs, at };
       if (step.meet) {
         const arriving = [...new Set(m.moves.filter(x => x.to === step.meet.id).flatMap(x => x.who))];
         const old = new Set(arriving.map(c => M.groupOf(m, c)));
@@ -351,6 +402,7 @@ const Actions = {
       const st = M.stages(m), first = st.length ? st[0] : 1;
       const dep = m.moves.map(x => x.depart).sort(T.cmp)[0];
       m.published = true;
+      m.confirms = {}; m.departed = {};
       m.now = dep ? T.add(dep, -30) : { d: 1, m: 0 };
       m.statuses = {};
       [...new Set(M.participants(m).map(c => M.groupOf(m, c)))].forEach(g => m.statuses[g] = { kind: 'wait', text: 'Чекає етапу ' + first, by: 'адмін', at: m.now });
